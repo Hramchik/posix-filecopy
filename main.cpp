@@ -8,18 +8,19 @@
 enum class ErrorCode : int
 {
     SUCCESS = 0,
-    SUCCESS_ARGUMENT = 0,
-    ARGUMENT_ERROR = 1,
-    OPEN_ERROR = 2,
-    READ_ERROR = 3,
-    WRITE_ERROR = 4,
+    SUCCESS_ARGUMENT = 1,
+    ARGUMENT_ERROR = 2,
+    OPEN_ERROR = 3,
+    READ_ERROR = 4,
+    WRITE_ERROR = 6,
+    CLOSE_ERROR = 7,
 
     // file exist
-    FILE_EXISTS = 5,
-    FILE_NOT_EXISTS = 6,
-    FILE_NOT_ACCESS = 7,
-    UNKNOWN_ERROR = 8,
-    IS_SAME_FILE = 9,
+    FILE_EXISTS = 8,
+    FILE_NOT_EXISTS = 9,
+    FILE_NOT_ACCESS = 10,
+    UNKNOWN_ERROR = 11,
+    IS_SAME_FILE = 12,
 };
 
 ErrorCode ArgumentCount(int argc)
@@ -60,14 +61,19 @@ int main(int argc, char *argv[])
 {
     ErrorCode status = ArgumentCount(argc);
 
+    int close_src = 0;
+    int close_dst = 0;
+    int error_src = 0;
+    int error_dst = 0;
+
     switch (status)
     {
     case ErrorCode::SUCCESS_ARGUMENT:
         {
             ErrorCode file_status = file_exists(argv[2]);
 
-            int fd_copy = open(argv[1], O_RDONLY);
-            if (fd_copy == -1) {
+            int fd_src = open(argv[1], O_RDONLY);
+            if (fd_src == -1) {
                 std::cerr << "Error opening file " << argv[1] << std::endl;
                 status = ErrorCode::OPEN_ERROR;
                 break;
@@ -77,14 +83,14 @@ int main(int argc, char *argv[])
             case ErrorCode::FILE_NOT_ACCESS:
                 std::cerr << "File not access, canceling coping...\n";
                 status = ErrorCode::FILE_NOT_ACCESS;
-                close(fd_copy);
+                close(fd_src);
                 return static_cast<int>(status);
             case ErrorCode::FILE_NOT_EXISTS:
                 break;
             case ErrorCode::UNKNOWN_ERROR:
                 std::cerr << "Unknown error... Canceling coping\n";
                 status = ErrorCode::UNKNOWN_ERROR;
-                close(fd_copy);
+                close(fd_src);
                 return static_cast<int>(status);
             case ErrorCode::FILE_EXISTS:
                 break;
@@ -93,17 +99,16 @@ int main(int argc, char *argv[])
             struct stat src_info{};
             struct stat dst_info{};
 
-            const char* source_path = argv[1];
-            const char* destination_path = argv[2];
+            const char* dst_path = argv[2];
 
-            fstat(fd_copy, &src_info);
-            stat(destination_path, &dst_info);
+            fstat(fd_src, &src_info);
 
+            stat(dst_path, &dst_info);
             if (src_info.st_ino == dst_info.st_ino && src_info.st_dev == dst_info.st_dev)
             {
                 std::cerr << "Is same source file... Try again :)\n";
                 status = ErrorCode::IS_SAME_FILE;
-                close(fd_copy);
+                close(fd_src);
                 break;
             }
 
@@ -116,17 +121,17 @@ int main(int argc, char *argv[])
                 {
                     std::cout << "Canceled operation\n";
                     status = ErrorCode::FILE_EXISTS;
-                    close(fd_copy);
+                    close(fd_src);
                     break;
                 }
             }
 
-            int fd_copied = open(argv[2], O_TRUNC | O_WRONLY | O_CREAT, S_IRUSR | S_IWUSR);
-            if (fd_copied == -1)
+            int fd_dst = open(argv[2], O_TRUNC | O_WRONLY | O_CREAT, S_IRUSR | S_IWUSR);
+            if (fd_dst == -1)
             {
                 std::cerr << "Error opening file " << argv[2] << std::endl;
                 status = ErrorCode::OPEN_ERROR;
-                close(fd_copy);
+                close(fd_src);
                 break;
             }
 
@@ -135,7 +140,7 @@ int main(int argc, char *argv[])
             ssize_t bytes_read = 0;
             while (true)
             {
-                bytes_read = read(fd_copy, buffer, buffer_size);
+                bytes_read = read(fd_src, buffer, buffer_size);
                 if (bytes_read < 0)
                 {
                     std::cerr << "Error reading file " << argv[1] << std::endl;
@@ -144,7 +149,6 @@ int main(int argc, char *argv[])
                 }
                 if (bytes_read == 0)
                 {
-                    std::cout << "Successfully copied file " << argv[1] << " to " << argv[2] << std::endl;
                     status = ErrorCode::SUCCESS;
                     break;
                 }
@@ -153,7 +157,7 @@ int main(int argc, char *argv[])
                 ssize_t rewritten = writen;
                 while (writen < bytes_read)
                 {
-                    rewritten = write(fd_copied, buffer + writen, bytes_read - writen);
+                    rewritten = write(fd_dst, buffer + writen, bytes_read - writen);
                     if (rewritten <= 0)
                     {
                         std::cerr << "Error writing file " << argv[2] << std::endl;
@@ -168,8 +172,33 @@ int main(int argc, char *argv[])
                 }
             }
 
-            close(fd_copy);
-            close(fd_copied);
+            close_src = close(fd_src);
+            if (close_src == -1)
+            {
+                error_src = errno;
+            }
+            close_dst = close(fd_dst);
+            if (close_dst == -1)
+            {
+                error_dst = errno;
+            }
+
+            if (close_src == -1 || close_dst == -1)
+            {
+                std::cerr << "Close error, try again...\n";
+                if (status == ErrorCode::SUCCESS)
+                {
+                    status = ErrorCode::CLOSE_ERROR;
+                } else
+                {
+                    status = status;
+                }
+            }
+            if (status == ErrorCode::SUCCESS)
+            {
+                std::cout << "Coping successfully!\n";
+            }
+
             break;
         }
     case ErrorCode::ARGUMENT_ERROR:
@@ -177,7 +206,6 @@ int main(int argc, char *argv[])
         break;
     default:
         std::cerr << "Unknown error! Use ./FileCopy a.txt b.txt\n";
-
         break;
     }
 
