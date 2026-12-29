@@ -63,6 +63,9 @@ set(FILECOPY_TEST_CASES
     extra_both_close_eio
     extra_read_and_close_eio
     extra_write_and_close_eio
+    inject_fstat_source_eio
+    inject_fstat_destination_eio
+    inject_ftruncate_eio
 )
 foreach(test_case IN LISTS FILECOPY_TEST_CASES)
     add_test(NAME ${test_case} COMMAND FileCopyTests $<TARGET_FILE:FileCopy> ${test_case})

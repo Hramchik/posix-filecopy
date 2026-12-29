@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/syscall.h>
+#include <sys/stat.h>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -96,6 +97,34 @@ extern "C" ssize_t write(int fd, const void* buffer, size_t count)
     return real(fd, buffer, count);
 }
 
+extern "C" int fstat(int fd, struct stat* info) noexcept
+{
+    auto real = reinterpret_cast<int (*)(int, struct stat*)>(dlsym(RTLD_NEXT, "fstat"));
+    const int kind = access_mode(fd);
+    if (fd >= 3 &&
+        ((kind == O_RDONLY && enabled("fstat_src_eio")) ||
+         (kind == O_WRONLY && enabled("fstat_dst_eio"))))
+    {
+        note(kind == O_RDONLY ? "[test injected src fstat EIO]\n"
+                             : "[test injected dst fstat EIO]\n");
+        errno = EIO;
+        return -1;
+    }
+    return real(fd, info);
+}
+
+extern "C" int ftruncate(int fd, off_t length) noexcept
+{
+    auto real = reinterpret_cast<int (*)(int, off_t)>(dlsym(RTLD_NEXT, "ftruncate"));
+    if (fd >= 3 && access_mode(fd) == O_WRONLY && enabled("ftruncate_eio"))
+    {
+        note("[test injected ftruncate EIO]\n");
+        errno = EIO;
+        return -1;
+    }
+    return real(fd, length);
+}
+
 extern "C" int close(int fd)
 {
     auto real = reinterpret_cast<int (*)(int)>(dlsym(RTLD_NEXT, "close"));
@@ -153,6 +182,7 @@ namespace code
     constexpr int access = 10;
     constexpr int unknown = 11;
     constexpr int same_file = 12;
+    constexpr int prepare_write = 13;
 }
 
 struct TempDirectory
@@ -387,7 +417,8 @@ class Tests
         if (setup) setup(dir, data);
 
         const auto result = execute(exe, dir, args, input, injector, mode);
-        bool checks = (!check || check(dir, data)) &&
+        const bool content_ok = !check || check(dir, data);
+        bool checks = content_ok &&
             (expected == code::success ? says_success(result.out) : !says_success(result.out));
 
         if (!mode.empty())
@@ -402,11 +433,29 @@ class Tests
                 {"write_eio", "[test injected write EIO]"},
                 {"write_zero", "[test injected write zero]"},
                 {"close_src", "[test injected src close EIO]"},
-                {"close_dst", "[test injected dst close EIO]"}})
+                {"close_dst", "[test injected dst close EIO]"},
+                {"fstat_src_eio", "[test injected src fstat EIO]"},
+                {"fstat_dst_eio", "[test injected dst fstat EIO]"},
+                {"ftruncate_eio", "[test injected ftruncate EIO]"}})
             {
                 if (mode.find(entry.first) != std::string::npos)
                     checks = checks && result.err.find(entry.second) != std::string::npos;
             }
+        }
+        if (mode == "fstat_src_eio" || mode == "fstat_dst_eio" || mode == "ftruncate_eio")
+        {
+            // The diagnostic must come from FileCopy, not the injector.
+            std::string diagnostics = result.err;
+            const auto marker = diagnostics.find("[test injected ");
+            if (marker != std::string::npos)
+            {
+                const auto end = diagnostics.find('\n', marker);
+                diagnostics.erase(marker, end == std::string::npos ? std::string::npos : end - marker + 1);
+            }
+            const bool diagnostic_ok = diagnostics.find_first_not_of(" \t\r\n") != std::string::npos;
+            checks = checks && diagnostic_ok;
+            std::cout << "  Files unchanged: " << (content_ok ? "yes" : "no") << '\n'
+                      << "  Error diagnostic: " << (diagnostic_ok ? "present" : "missing") << '\n';
         }
         report(name, result, expected, checks);
     }
@@ -549,6 +598,20 @@ public:
         run("extra_both_close_eio", copy, code::close, {}, "", equal, "close_src,close_dst");
         run("extra_read_and_close_eio", copy, code::read, {}, "", {}, "read_eio,close_dst");
         run("extra_write_and_close_eio", copy, code::write, {}, "", {}, "write_eio,close_dst");
+        const int close_passed = passed;
+        const int close_total = total;
+
+        // A metadata/truncate error must not modify either existing file.
+        const auto both_untouched = [&](const fs::path& d, const std::string& a)
+        { return source_same(d, a) && untouched(d, a); };
+
+        run("inject_fstat_source_eio", copy, code::prepare_write, old, "y\n",
+            both_untouched, "fstat_src_eio");
+        run("inject_fstat_destination_eio", copy, code::prepare_write, old, "y\n",
+            both_untouched, "fstat_dst_eio");
+        run("inject_ftruncate_eio", copy, code::prepare_write, old, "y\n",
+            both_untouched, "ftruncate_eio");
+
         if (total == 0)
         {
             std::cerr << "Unknown test case: " << selected_case << '\n';
@@ -556,8 +619,10 @@ public:
         }
         if (selected_case.empty())
         {
-            std::cout << "Extra close tests: " << passed - original_passed << "/"
-                      << total - original_total << '\n';
+            std::cout << "Extra close tests: " << close_passed - original_passed << "/"
+                      << close_total - original_total << '\n';
+            std::cout << "Metadata and truncate tests: " << passed - close_passed << "/"
+                      << total - close_total << '\n';
             std::cout << "Total: " << passed << "/" << total << '\n';
         }
         return passed == total ? 0 : 1;

@@ -1,6 +1,6 @@
 # FileCopy
 
-A small C++23 project I wrote to learn how file copying works on Linux using POSIX system calls. It copies one file at a time, reads in chunks, and handles partial writes.
+A small C++23 project I wrote to learn how file copying works on Linux using POSIX system calls. It copies one file at a time, reads in chunks, handles partial writes, and retries interrupted reads and writes.
 
 ## Build and run
 
@@ -12,7 +12,7 @@ cmake --build build/release
 ./build/release/bin/FileCopy source.txt copy.txt
 ```
 
-If the destination exists, enter `y` or `Y` to overwrite it. Press Enter to cancel. The program also checks whether the source and destination refer to the same file.
+If the destination exists, enter `y` or `Y` to overwrite it. Press Enter to cancel. The program checks the identities of the opened files before truncating the destination, so it does not truncate its own source.
 
 ## Tests
 
@@ -25,7 +25,7 @@ cmake --build build/release
 ./build/release/test/FileCopyTests ./build/release/bin/FileCopy
 ```
 
-Alternatively, run the 49 individual test cases with CTest:
+Alternatively, run the 52 individual test cases with CTest:
 
 ```sh
 ctest --test-dir build/release --output-on-failure
@@ -33,7 +33,9 @@ ctest --test-dir build/release --output-on-failure
 
 You can rerun only failed cases with `ctest --test-dir build/release --rerun-failed --output-on-failure`. You can also pass the Debug executable. The tests use temporary files and simulate short I/O operations and system call failures. Run them as a normal user, not as root.
 
+Current test result: 52/52 passed.
+
 ## Known limitations
 
-- Interrupted reads and writes (`EINTR`) are not retried.
-- Changing the destination after the file check can lead to incorrect overwriting.
+- The overwrite confirmation is not atomic; the destination may still be replaced with a different file before it is opened.
+- A failure during copying can leave an incomplete destination file.

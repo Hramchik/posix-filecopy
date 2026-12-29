@@ -21,6 +21,7 @@ enum class ErrorCode : int
     FILE_NOT_ACCESS = 10,
     UNKNOWN_ERROR = 11,
     IS_SAME_FILE = 12,
+    FAILED_TO_START_WRITING = 13,
 };
 
 ErrorCode ArgumentCount(int argc)
@@ -61,8 +62,6 @@ int main(int argc, char *argv[])
 {
     ErrorCode status = ArgumentCount(argc);
 
-    int close_src = 0;
-    int close_dst = 0;
     int error_src = 0;
     int error_dst = 0;
 
@@ -99,19 +98,6 @@ int main(int argc, char *argv[])
             struct stat src_info{};
             struct stat dst_info{};
 
-            const char* dst_path = argv[2];
-
-            fstat(fd_src, &src_info);
-
-            stat(dst_path, &dst_info);
-            if (src_info.st_ino == dst_info.st_ino && src_info.st_dev == dst_info.st_dev)
-            {
-                std::cerr << "Is same source file... Try again :)\n";
-                status = ErrorCode::IS_SAME_FILE;
-                close(fd_src);
-                break;
-            }
-
             if (file_status == ErrorCode::FILE_EXISTS)
             {
                 std::cout << "Are you sure you want to overwrite the file? y/N: ";
@@ -123,15 +109,58 @@ int main(int argc, char *argv[])
                     status = ErrorCode::FILE_EXISTS;
                     close(fd_src);
                     break;
-                }
-            }
+                }}
 
-            int fd_dst = open(argv[2], O_TRUNC | O_WRONLY | O_CREAT, S_IRUSR | S_IWUSR);
+            int fd_dst = open(argv[2],O_WRONLY | O_CREAT, S_IRUSR | S_IWUSR);
             if (fd_dst == -1)
             {
                 std::cerr << "Error opening file " << argv[2] << std::endl;
                 status = ErrorCode::OPEN_ERROR;
                 close(fd_src);
+                break;
+            }
+            int status_src = fstat(fd_src, &src_info);
+            int src_stat_error = errno;
+            int status_dst = fstat(fd_dst, &dst_info);
+            int dst_stat_error = errno;
+            if (status_src == -1 || status_dst == -1)
+            {
+                if (status_src == -1)
+                {
+                    std::cerr << "Error getting file metadata " << argv[1] << " " << src_stat_error << std::endl;
+                }
+                if (status_dst == -1)
+                {
+                    std::cerr << "Error getting file metadata " << argv[2] << " " << dst_stat_error << std::endl;
+                }
+                status = ErrorCode::FAILED_TO_START_WRITING;
+                close(fd_src);
+                close(fd_dst);
+                break;
+            }
+            int status_trunc = 0;
+            int trunc_stat_error = 0;
+            if (src_info.st_ino == dst_info.st_ino && src_info.st_dev == dst_info.st_dev)
+            {
+                status = ErrorCode::IS_SAME_FILE;
+                close(fd_src);
+                close(fd_dst);
+                break;
+            } else
+            {
+                if (S_ISREG(dst_info.st_mode))
+                {
+                    status_trunc = ftruncate(fd_dst, 0);
+                    trunc_stat_error = errno;
+                }
+            }
+
+            if (status_trunc == -1)
+            {
+                std::cerr << "Error truncating file " << argv[2] << " " << trunc_stat_error << std::endl;
+                status = ErrorCode::FAILED_TO_START_WRITING;
+                close(fd_src);
+                close(fd_dst);
                 break;
             }
 
@@ -141,6 +170,13 @@ int main(int argc, char *argv[])
             while (true)
             {
                 bytes_read = read(fd_src, buffer, buffer_size);
+                if (bytes_read == -1)
+                {
+                    while (bytes_read == -1 && errno == EINTR)
+                    {
+                        bytes_read = read(fd_src, buffer, buffer_size);
+                    }
+                }
                 if (bytes_read < 0)
                 {
                     std::cerr << "Error reading file " << argv[1] << std::endl;
@@ -158,6 +194,13 @@ int main(int argc, char *argv[])
                 while (writen < bytes_read)
                 {
                     rewritten = write(fd_dst, buffer + writen, bytes_read - writen);
+                    if (rewritten == -1)
+                    {
+                        while (rewritten == -1 && errno == EINTR)
+                        {
+                            rewritten = write(fd_dst, buffer + writen, bytes_read - writen);
+                        }
+                    }
                     if (rewritten <= 0)
                     {
                         std::cerr << "Error writing file " << argv[2] << std::endl;
@@ -172,12 +215,12 @@ int main(int argc, char *argv[])
                 }
             }
 
-            close_src = close(fd_src);
+            int close_src = close(fd_src);
             if (close_src == -1)
             {
                 error_src = errno;
             }
-            close_dst = close(fd_dst);
+            int close_dst = close(fd_dst);
             if (close_dst == -1)
             {
                 error_dst = errno;
