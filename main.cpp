@@ -97,9 +97,20 @@ int main(int argc, char *argv[])
 
             struct stat src_info{};
             struct stat dst_info{};
+            struct stat dst_info_apply{};
 
-            if (file_status == ErrorCode::FILE_EXISTS)
+            bool rewrite = false;
+            int fd_dst = open(argv[2],O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
+            if (fd_dst == -1 && errno == EEXIST)
             {
+                int stat_dst = stat(argv[2], &dst_info_apply);
+                if (stat_dst == -1)
+                {
+                    std::cerr << "Error getting file metadata " << argv[2] << " " << errno << std::endl;
+                    status = ErrorCode::FAILED_TO_START_WRITING;
+                    close(fd_src);
+                    break;
+                }
                 std::cout << "Are you sure you want to overwrite the file? y/N: ";
                 std::string input;
                 std::getline(std::cin, input);
@@ -109,9 +120,10 @@ int main(int argc, char *argv[])
                     status = ErrorCode::FILE_EXISTS;
                     close(fd_src);
                     break;
-                }}
-
-            int fd_dst = open(argv[2],O_WRONLY | O_CREAT, S_IRUSR | S_IWUSR);
+                }
+                rewrite = true;
+                fd_dst = open(argv[2],O_WRONLY, S_IRUSR | S_IWUSR);
+            }
             if (fd_dst == -1)
             {
                 std::cerr << "Error opening file " << argv[2] << std::endl;
@@ -119,10 +131,10 @@ int main(int argc, char *argv[])
                 close(fd_src);
                 break;
             }
-            int status_src = fstat(fd_src, &src_info);
-            int src_stat_error = errno;
             int status_dst = fstat(fd_dst, &dst_info);
             int dst_stat_error = errno;
+            int status_src = fstat(fd_src, &src_info);
+            int src_stat_error = errno;
             if (status_src == -1 || status_dst == -1)
             {
                 if (status_src == -1)
@@ -138,21 +150,31 @@ int main(int argc, char *argv[])
                 close(fd_dst);
                 break;
             }
-            int status_trunc = 0;
-            int trunc_stat_error = 0;
             if (src_info.st_ino == dst_info.st_ino && src_info.st_dev == dst_info.st_dev)
             {
                 status = ErrorCode::IS_SAME_FILE;
                 close(fd_src);
                 close(fd_dst);
                 break;
-            } else
-            {
-                if (S_ISREG(dst_info.st_mode))
+            }
+            if (rewrite) {
+                if (dst_info_apply.st_ino != dst_info.st_ino || dst_info_apply.st_dev != dst_info.st_dev)
                 {
-                    status_trunc = ftruncate(fd_dst, 0);
-                    trunc_stat_error = errno;
+                    std::cerr << "Destination file changed during confirmation. Copy operation canceled.\n";
+                    status = ErrorCode::FAILED_TO_START_WRITING;
+                    close(fd_src);
+                    close(fd_dst);
+                    break;
                 }
+            }
+
+            int status_trunc = 0;
+            int trunc_stat_error = 0;
+
+            if (S_ISREG(dst_info.st_mode))
+            {
+                status_trunc = ftruncate(fd_dst, 0);
+                trunc_stat_error = errno;
             }
 
             if (status_trunc == -1)
@@ -241,7 +263,6 @@ int main(int argc, char *argv[])
             {
                 std::cout << "Coping successfully!\n";
             }
-
             break;
         }
     case ErrorCode::ARGUMENT_ERROR:
